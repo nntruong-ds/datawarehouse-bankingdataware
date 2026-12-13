@@ -43,6 +43,13 @@ insert into governance.user_branch_access values
     ('analyst_hn', 'HN01'), ('analyst_hn', 'HN02'),
     ('analyst_hcm', 'HCM01'), ('analyst_hcm', 'HCM02');
 grant select on governance.user_branch_access to analyst_base;
+-- can_see_branch (SECURITY INVOKER, bên dưới) đọc bảng này bằng quyền người truy vấn,
+-- nên không revoke được. RLS để mỗi người chỉ thấy dòng của chính mình, không thấy
+-- danh sách ai được xem chi nhánh nào. Chủ bảng (dbt_runner) vẫn thấy hết.
+alter table governance.user_branch_access enable row level security;
+create policy own_rows on governance.user_branch_access
+    for select to analyst_base
+    using (db_user = current_user);
 
 -- Hàm dùng trong policy RLS. SECURITY INVOKER (mặc định) để current_user
 -- là người đang truy vấn, không phải người tạo hàm.

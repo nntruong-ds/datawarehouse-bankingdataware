@@ -75,10 +75,10 @@ erDiagram
 | --- | --- | --- |
 | Kimball star schema | 2 bảng fact (giao dịch, bút toán sổ cái) và 5 dimension dùng surrogate key | `dags/dbt/fin_dwh/models/marts/` |
 | Dữ liệu về trễ | Incremental `merge` lấy những giao dịch có sự kiện mới mà warehouse nhận kể từ lần chạy trước (mốc `_loaded_at` do DB gán lúc nạp), chứ không theo ngày giao dịch: giao dịch liên ngân hàng về trễ bao nhiêu ngày vẫn được chèn, `PENDING → SETTLED/REVERSED` luôn được cập nhật, và chỉ các giao dịch đó được xếp hạng lại. Test đối soát báo cả giao dịch thiếu lẫn sai trạng thái | `models/marts/fct_transactions.sql`, `tests/assert_no_late_transactions_missed.sql` |
-| Lịch sử nhóm nợ | dbt snapshot (SCD Type 2, strategy `timestamp`) giữ mọi lần khoản vay đổi nhóm nợ (nhóm 1–5, nợ xấu = nhóm 3–5) | `snapshots/snap_loans.yml`, `models/marts/dim_loan_history.sql` |
-| Chất lượng dữ liệu | 29 test: test có sẵn của dbt, `dbt_expectations` (regex, khoảng giá trị, tập giá trị) và test SQL tự viết (đối soát nguồn ↔ fact cho giao dịch và sổ cái, kiểm chứng point-in-time của nợ xấu), chạy ngay trong database | `models/marts/_marts.yml`, `tests/` |
+| Lịch sử nhóm nợ | dbt snapshot (SCD Type 2, strategy `timestamp`) giữ mọi lần khoản vay đổi nhóm nợ (nhóm 1–5, nợ xấu = nhóm 3–5). Nhóm nợ xếp theo khách hàng như Thông tư 31/2024/TT-NHNN: mọi khoản vay của một khách cùng nhóm cao nhất. Test kiểm các phiên bản SCD2 nối liền (không chồng, không hở) và không khách nào có hai nhóm nợ | `snapshots/snap_loans.yml`, `models/marts/dim_loan_history.sql`, `tests/assert_loan_history_contiguous.sql`, `tests/assert_customer_single_debt_group.sql` |
+| Chất lượng dữ liệu | 40 test: test có sẵn của dbt (gồm khóa ngoại của mọi FK trong fact), `dbt_expectations` (regex, khoảng giá trị, tập giá trị, mỗi dòng sổ cái đúng một vế Nợ hoặc Có) và test SQL tự viết (đối soát nguồn ↔ fact cho giao dịch và sổ cái, kiểm chứng point-in-time của nợ xấu), chạy ngay trong database. Test khóa và số tiền của sổ cái đặt ở staging, cùng chỗ với circuit breaker | `models/staging/_staging.yml`, `models/marts/_marts.yml`, `tests/` |
 | Circuit breaker | Kiểm tra ngay ở staging: nếu Nợ ≠ Có ở bất kỳ ngày hạch toán × chi nhánh × loại tiền nào, test fail, bảng fact sổ cái và các báo cáo phía sau bị bỏ qua, giữ nguyên số của lần chạy đúng gần nhất, nên không có số sai nào đến tay người dùng. Khi bút toán còn thiếu về, sổ cân lại và pipeline tự chạy tiếp | `tests/assert_trial_balance.sql` |
-| Bảo mật theo dòng (RLS) | Macro post-hook đọc `meta.rls_branch_column` trong YAML và tạo policy RLS của PostgreSQL: mỗi analyst chỉ thấy chi nhánh của mình | `macros/governance/apply_governance.sql` |
+| Bảo mật theo dòng (RLS) | Macro post-hook đọc `meta.rls_branch_column` trong YAML và tạo policy RLS của PostgreSQL: mỗi analyst chỉ thấy chi nhánh của mình. Bảng phân quyền cũng có RLS: analyst chỉ thấy dòng của chính mình | `macros/governance/apply_governance.sql` |
 | Che dữ liệu cá nhân (PII) | Cột gắn `meta: {pii: true}` được che trong các view `secure.*` (HMAC-SHA256 với khóa bí mật, che một phần hoặc ẩn hẳn); chỉ `pii_reader` thấy giá trị thật. Giá trị HMAC được pipeline băm sẵn lúc build; người đọc không có quyền gọi hàm băm | cùng macro trên, `warehouse/init/01_init.sql` |
 | Điều phối | DAG Airflow chạy hằng ngày; Cosmos biến mỗi model dbt thành một task và chạy test ngay sau model đó, có retry | `dags/fin_dwh_daily.py` |
 | Độ mới của nguồn | `dbt source freshness` trên giao dịch và sổ cái, đo theo `_loaded_at` (giờ thật lúc warehouse nhận dữ liệu): cảnh báo sau 30 giờ, lỗi sau 54 giờ không có dữ liệu mới | `models/staging/_sources.yml` |
@@ -163,11 +163,11 @@ Trong Airflow, trigger DAG `fin_dwh_daily` với tham số `inject_imbalance` đ
 ├── dags/
 │   ├── fin_dwh_daily.py            # DAG Airflow (Cosmos)
 │   └── dbt/fin_dwh/                # dự án dbt
-│       ├── models/staging/         # 6 view: làm sạch, lấy trạng thái mới nhất của mỗi giao dịch
+│       ├── models/staging/         # 5 view: làm sạch, lấy trạng thái mới nhất của mỗi giao dịch
 │       ├── models/marts/           # star schema + báo cáo + test YAML và meta quản trị dữ liệu
 │       ├── snapshots/              # SCD Type 2 cho khoản vay
 │       ├── macros/governance/      # post-hook RLS + che PII
-│       └── tests/                  # circuit breaker, đối soát nguồn ↔ fact, point-in-time nợ xấu
+│       └── tests/                  # circuit breaker, đối soát nguồn ↔ fact, point-in-time nợ xấu, SCD2
 ├── include/data_generator/         # sinh dữ liệu core-banking giả lập + nạp vào raw
 ├── warehouse/init/01_init.sql      # role, schema, hàm HMAC, bảng phân quyền chi nhánh
 ├── .github/workflows/ci.yml        # CI
@@ -178,7 +178,7 @@ Trong Airflow, trigger DAG `fin_dwh_daily` với tham số `inject_imbalance` đ
 
 ## Quyết định thiết kế
 
-- **Dữ liệu giả lập.** Ngân hàng không công bố dữ liệu giao dịch. Bộ sinh dữ liệu cố tình tạo ra các tình huống khó: khoảng 25% giao dịch liên ngân hàng về trễ 1–5 ngày, trạng thái thay đổi sau khi đã nạp, giao dịch bị trả về (REVERSED) có bút toán đảo, khoảng 1% khoản vay đổi nhóm nợ mỗi ngày, và có cờ để cố tình làm lệch sổ cái.
+- **Dữ liệu giả lập.** Ngân hàng không công bố dữ liệu giao dịch. Bộ sinh dữ liệu cố tình tạo ra các tình huống khó: khoảng 25% giao dịch liên ngân hàng về trễ 1–5 ngày, trạng thái thay đổi sau khi đã nạp, giao dịch bị trả về (REVERSED) có bút toán đảo, khoảng 1% khoản vay đổi nhóm nợ mỗi ngày (kéo theo mọi khoản vay khác của cùng khách hàng), và có cờ để cố tình làm lệch sổ cái.
 - **Mốc incremental do warehouse gán, không lấy từ dữ liệu nguồn.** Bảng raw có cột `_loaded_at` (`default now()` của Postgres lúc nạp), và cả hai bảng fact chỉ lấy những gì warehouse nhận sau mốc của lần chạy trước. Mình đã thử hai cách khác và cả hai đều sai:
   - lọc theo ngày giao dịch: giao dịch phát sinh từ 4 ngày trước mà hôm nay mới quyết toán sẽ kẹt mãi ở `PENDING`;
   - lọc theo `ingested_at` của nguồn: một bút toán điều chỉnh nhập tay với `now()` (giờ thật, trong khi dữ liệu giả lập ở quá khứ) đẩy mốc lên tương lai, bảng fact sổ cái ngừng nhận bút toán mới mà sổ vẫn cân, không test nào báo.

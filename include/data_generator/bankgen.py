@@ -143,6 +143,12 @@ def _gen_master(rng: random.Random, start: date) -> None:
             "classified_date": (start - timedelta(days=1)).isoformat(),
             "updated_at": datetime.combine(start - timedelta(days=1), datetime.min.time()).isoformat(),
         })
+    # Mọi khoản vay của một khách hàng cùng một nhóm nợ: nhóm cao nhất (TT 31/2024/TT-NHNN, Điều 9)
+    worst: dict[str, int] = {}
+    for ln in loans:
+        worst[ln["customer_id"]] = max(worst.get(ln["customer_id"], 1), ln["debt_group"])
+    for ln in loans:
+        ln["debt_group"] = worst[ln["customer_id"]]
 
     master = LANDING / "master"
     _write_csv(master / "branches.csv", ["branch_id", "branch_name", "region"],
@@ -232,19 +238,34 @@ def _gen_day(rng: random.Random, d: date, inject_imbalance: bool = False, scale:
 
 
 def _migrate_loans(rng: random.Random, d: date) -> int:
-    """Mỗi ngày ~1% khoản vay chuyển nhóm nợ (xấu đi nhiều hơn tốt lên)."""
+    """Mỗi ngày ~1% khoản vay chuyển nhóm nợ (xấu đi nhiều hơn tốt lên).
+
+    Nhóm nợ xếp theo KHÁCH HÀNG (TT 31/2024/TT-NHNN, Điều 9): một khoản vay của khách
+    xấu đi thì mọi khoản vay của khách đó chuyển theo, lấy nhóm cao nhất; tốt lên cũng
+    áp cho cả khách, trừ khi cùng ngày có khoản khác xấu đi.
+    """
     path = LANDING / "loans_current.csv"
     loans = _read_csv(path)
-    changed = 0
+    current: dict[str, int] = {}
+    for ln in loans:
+        current[ln["customer_id"]] = max(current.get(ln["customer_id"], 1), int(ln["debt_group"]))
+    target = dict(current)
     for ln in loans:
         if rng.random() < 0.01:
-            g = int(ln["debt_group"])
-            g = min(5, g + 1) if rng.random() < 0.7 else max(1, g - 1)
-            if g != int(ln["debt_group"]):
-                ln["debt_group"] = g
-                ln["classified_date"] = d.isoformat()
-                ln["updated_at"] = (datetime.combine(d, datetime.min.time()) + timedelta(hours=22)).isoformat()
-                changed += 1
+            c = ln["customer_id"]
+            g = min(5, current[c] + 1) if rng.random() < 0.7 else max(1, current[c] - 1)
+            if g > current[c]:
+                target[c] = max(target[c], g)
+            elif target[c] == current[c]:
+                target[c] = g
+    changed = 0
+    for ln in loans:
+        g = target[ln["customer_id"]]
+        if g != int(ln["debt_group"]):
+            ln["debt_group"] = g
+            ln["classified_date"] = d.isoformat()
+            ln["updated_at"] = (datetime.combine(d, datetime.min.time()) + timedelta(hours=22)).isoformat()
+            changed += 1
     _write_csv(path, LOAN_COLS, loans)
     return changed
 

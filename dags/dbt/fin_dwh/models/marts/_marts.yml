@@ -32,9 +32,10 @@ models:
     columns:
       - name: customer_key
         data_tests: [unique, not_null]
+      # redact, không partial: 4 ký tự cuối của họ tên thường là nguyên tên gọi ("** Lan")
       - name: full_name
         config:
-          meta: {pii: true, masking: partial}
+          meta: {pii: true, masking: redact}
       - name: national_id
         description: Số CCCD 12 chữ số
         config:
@@ -66,6 +67,12 @@ models:
     columns:
       - name: account_key
         data_tests: [unique, not_null]
+      - name: customer_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_key
       - name: currency
         data_tests:
           - accepted_values:
@@ -77,11 +84,7 @@ models:
     config:
       meta:
         rls_branch_column: branch_id
-    data_tests:
-      # Không có 2 phiên bản cùng mở tại một thời điểm cho một khoản vay
-      - dbt_expectations.expect_compound_columns_to_be_unique:
-          arguments:
-            column_list: ["loan_id", "valid_from"]
+    # Các phiên bản không chồng lấn, không hở: tests/assert_loan_history_contiguous.sql
     columns:
       - name: loan_version_key
         data_tests: [unique, not_null]
@@ -117,19 +120,47 @@ models:
               arguments:
                 to: ref('dim_account')
                 field: account_key
+      # customer_key lấy qua left join tài khoản: không khớp thì thành md5('∅'), mồ côi
+      - name: customer_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_key
+      - name: branch_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_branch')
+                field: branch_key
+      # dim_date chỉ phủ 2020-2030: ngày ngoài khoảng đó cũng bị bắt ở đây
+      - name: date_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
 
   - name: fct_gl_entries
+    # Số tiền không âm và mỗi dòng đúng một vế: test ở stg_core__gl_entries (chặn trước fact)
     config:
       meta:
         rls_branch_column: branch_id
     columns:
       - name: entry_id
         data_tests: [unique, not_null]
-      - name: debit_amount
+      - name: branch_key
         data_tests:
-          - dbt_expectations.expect_column_values_to_be_between:
+          - relationships:
               arguments:
-                min_value: 0
+                to: ref('dim_branch')
+                field: branch_key
+      - name: date_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
 
   - name: rpt_trial_balance_daily
     description: Bảng cân đối số phát sinh theo ngày hạch toán × chi nhánh × loại tiền.

@@ -1,0 +1,26 @@
+version: 2
+
+models:
+  # Test trên staging chạy TRƯỚC fct_gl_entries (cùng chỗ với circuit breaker
+  # assert_trial_balance): lỗi ở đây làm fact sổ cái và báo cáo phía sau bị SKIP,
+  # nên dòng trùng hay số âm không kịp vào fact và view secure.*.
+  # (stg_core__transactions không cần test unique: view đã lọc rn = 1 theo txn_id.)
+  - name: stg_core__gl_entries
+    data_tests:
+      # Mỗi dòng sổ cái là đúng một vế: Nợ hoặc Có, không phải cả hai hay không vế nào
+      - dbt_expectations.expression_is_true:
+          arguments:
+            expression: "(debit_amount = 0) <> (credit_amount = 0)"
+    columns:
+      - name: entry_id
+        data_tests: [unique, not_null]
+      - name: debit_amount
+        data_tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+      - name: credit_amount
+        data_tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
