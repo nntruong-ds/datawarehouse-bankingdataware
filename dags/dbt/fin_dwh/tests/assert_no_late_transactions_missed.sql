@@ -8,7 +8,7 @@
   (hoặc --full-refresh).
   Mức warn: không chặn pipeline nhưng hiện cảnh báo trong log dbt và Airflow.
 #}
-{{ config(severity='warn') }}
+{{ config(store_failures=true, severity='warn') }}
 
 select
     s.txn_date,

@@ -6,7 +6,7 @@
   Cả hai làm sai báo cáo as-of rpt_npl_ratio_daily -> mức error.
   (Khóa (loan_id, valid_from) duy nhất thì đã có test unique trên loan_version_key.)
 #}
-{{ config(severity='error') }}
+{{ config(store_failures=true, severity='error') }}
 
 with versions as (
     select

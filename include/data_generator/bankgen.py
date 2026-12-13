@@ -388,6 +388,12 @@ def cmd_load(args) -> None:
                 cur.execute("insert into raw._load_log (dataset, ingest_date, rows_loaded) values (%s,%s,%s)",
                             (ds, day, n))
                 loaded += 1
+        # Nguồn chưa đẩy file của ngày hiện tại -> dừng ở đây, không để dbt build lại báo cáo
+        # cũ như số mới. Kiểm tra theo _load_log nên chạy lại (file đã nạp từ trước) vẫn đạt.
+        cur.execute("select dataset from raw._load_log where ingest_date = %s", (current,))
+        missing = {"transactions", "gl_entries"} - {r[0] for r in cur.fetchall()}
+        if missing:
+            raise SystemExit(f"Thiếu file {', '.join(sorted(missing))} của ngày {current}; chưa nạp gì.")
     conn.close()
     print(f"Nạp xong: {loaded} file giao dịch/sổ cái mới, {n_loans} khoản vay (đến ngày {current}).")
 
@@ -400,7 +406,7 @@ def cmd_reset_db(args) -> None:
         cur.execute(DDL)
         cur.execute("truncate raw.branches, raw.customers, raw.accounts, raw.transactions, "
                     "raw.gl_entries, raw.loans, raw._load_log")
-        cur.execute("drop schema if exists staging, marts, snapshots, dbt cascade")
+        cur.execute("drop schema if exists staging, marts, snapshots, dbt, dbt_test__audit cascade")
         cur.execute("drop schema if exists secure cascade")
         cur.execute("create schema secure")
         cur.execute("grant usage on schema secure to analyst_base")

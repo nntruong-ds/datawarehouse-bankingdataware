@@ -10,7 +10,7 @@
   nhận số sai trước khi test chạy.)
   So sánh chính xác (numeric, không dùng float) vì số tiền kế toán phải khớp tuyệt đối.
 #}
-{{ config(severity='error', tags=['circuit_breaker']) }}
+{{ config(store_failures=true, severity='error', tags=['circuit_breaker']) }}
 
 select
     posting_date,

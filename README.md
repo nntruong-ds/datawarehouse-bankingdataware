@@ -80,9 +80,10 @@ erDiagram
 | Circuit breaker | Kiểm tra ngay ở staging: nếu Nợ ≠ Có ở bất kỳ ngày hạch toán × chi nhánh × loại tiền nào, test fail, bảng fact sổ cái và các báo cáo phía sau bị bỏ qua, giữ nguyên số của lần chạy đúng gần nhất, nên không có số sai nào đến tay người dùng. Khi bút toán còn thiếu về, sổ cân lại và pipeline tự chạy tiếp | `tests/assert_trial_balance.sql` |
 | Bảo mật theo dòng (RLS) | Macro post-hook đọc `meta.rls_branch_column` trong YAML và tạo policy RLS của PostgreSQL: mỗi analyst chỉ thấy chi nhánh của mình. Bảng phân quyền cũng có RLS: analyst chỉ thấy dòng của chính mình | `macros/governance/apply_governance.sql` |
 | Che dữ liệu cá nhân (PII) | Cột gắn `meta: {pii: true}` được che trong các view `secure.*` (HMAC-SHA256 với khóa bí mật, che một phần hoặc ẩn hẳn); chỉ `pii_reader` thấy giá trị thật. Giá trị HMAC được pipeline băm sẵn lúc build; người đọc không có quyền gọi hàm băm | cùng macro trên, `warehouse/init/01_init.sql` |
-| Điều phối | DAG Airflow chạy hằng ngày; Cosmos biến mỗi model dbt thành một task và chạy test ngay sau model đó, có retry | `dags/fin_dwh_daily.py` |
-| Độ mới của nguồn | `dbt source freshness` trên giao dịch và sổ cái, đo theo `_loaded_at` (giờ thật lúc warehouse nhận dữ liệu): cảnh báo sau 30 giờ, lỗi sau 54 giờ không có dữ liệu mới | `models/staging/_sources.yml` |
-| CI | Mỗi lần push / mở PR: dựng Postgres mới, sinh dữ liệu giả lập, kiểm tra source freshness, lint bằng SQLFluff, chạy toàn bộ `dbt build` | `.github/workflows/ci.yml` |
+| Điều phối | DAG Airflow chạy hằng ngày; Cosmos biến mỗi model dbt thành một task và chạy test ngay sau model đó, có retry. dbt packages cài sẵn trong image lúc build, task không gọi `dbt deps` qua mạng | `dags/fin_dwh_daily.py`, `Dockerfile` |
+| Cảnh báo | Task fail (vd circuit breaker ngắt) và test/freshness mức warn (task vẫn xanh) đều gửi tin tới webhook `ALERT_WEBHOOK_URL` (Slack, Google Chat…); chưa đặt thì ghi log. Kết quả của các test SQL tự viết lưu ở schema `dbt_test__audit` để điều tra | `include/alerts.py`, `dbt_project.yml` |
+| Độ mới của nguồn | `dbt source freshness` trên giao dịch và sổ cái, đo theo `_loaded_at` (giờ thật lúc warehouse nhận dữ liệu): cảnh báo sau 30 giờ, lỗi sau 54 giờ không có dữ liệu mới. Trong DAG, mỗi nguồn là một task đứng trước staging. Ngưỡng giờ không bắt được việc thiếu đúng một ngày, nên bước `load` còn kiểm file của ngày hiện tại đã vào chưa: thiếu thì dừng, không nạp gì | `models/staging/_sources.yml`, `include/data_generator/bankgen.py` |
+| CI | Mỗi lần push / mở PR: dựng Postgres mới, sinh dữ liệu giả lập, kiểm tra source freshness, lint bằng SQLFluff, chạy toàn bộ `dbt build`. Song song: build image Airflow và test cấu trúc DAG (import được, circuit breaker đứng trước fact sổ cái, freshness trước staging, cảnh báo đã gắn) | `.github/workflows/ci.yml`, `tests/dags/` |
 
 ## Ảnh chụp màn hình
 
@@ -154,7 +155,7 @@ cd dags/dbt/fin_dwh && dbt build    # khi sổ lệch: FAIL assert_trial_balance
 
 Lần `next-day` kế tiếp, dòng Có bị giữ lại sẽ về như một bút toán bổ sung (giữ ngày hạch toán cũ), sổ cái cân trở lại và `dbt build` chạy xanh.
 
-Trong Airflow, trigger DAG `fin_dwh_daily` với tham số `inject_imbalance` để thấy điều tương tự trên giao diện.
+Trong Airflow, trigger DAG `fin_dwh_daily` với tham số `inject_imbalance` để thấy điều tương tự trên giao diện. Muốn nhận cảnh báo, đặt `ALERT_WEBHOOK_URL` trong `.env` rồi `astro dev restart`; dòng sổ lệch nằm ở `dbt_test__audit.assert_trial_balance`.
 
 ## Cấu trúc thư mục
 
@@ -169,6 +170,8 @@ Trong Airflow, trigger DAG `fin_dwh_daily` với tham số `inject_imbalance` đ
 │       ├── macros/governance/      # post-hook RLS + che PII
 │       └── tests/                  # circuit breaker, đối soát nguồn ↔ fact, point-in-time nợ xấu, SCD2
 ├── include/data_generator/         # sinh dữ liệu core-banking giả lập + nạp vào raw
+├── include/alerts.py               # cảnh báo qua webhook (task fail, test/freshness warn)
+├── tests/dags/                     # test cấu trúc DAG, chạy trong image Airflow
 ├── warehouse/init/01_init.sql      # role, schema, hàm HMAC, bảng phân quyền chi nhánh
 ├── .github/workflows/ci.yml        # CI
 ├── Dockerfile                      # Astro Runtime + dbt trong virtualenv riêng
@@ -190,6 +193,7 @@ Trong Airflow, trigger DAG `fin_dwh_daily` với tham số `inject_imbalance` đ
 - **HMAC thay vì SHA-256 thường, và băm sẵn.** Số CCCD 12 chữ số có thể dò ngược từ hash thường; HMAC thì cần khóa bí mật. Người đọc cũng không được gọi hàm băm: nếu gọi được, họ chỉ cần đoán một số CCCD rồi băm thử là biết đúng hay sai. Vì vậy pipeline băm sẵn lúc build và view chỉ đọc kết quả.
 - **Chặn số sai ở cửa vào.** Test cân đối sổ cái đặt trên staging chứ không trên bảng fact: nếu đặt trên fact, bảng fact và view `secure.*` của nó đã kịp nhận số sai trước khi test chạy.
 - **Kiểm chứng point-in-time của nợ xấu.** Báo cáo as-of từ SCD2 dễ sai ở hai chỗ: lịch sử bị hổng (snapshot chỉ ghi từ lần chạy đầu, khoản vay đổi nhóm trước đó "vắng mặt" ở các ngày cũ) và báo cáo tụt lại sau nguồn. Khi kiểm tra, ngày đầu kỳ chỉ đếm được 632/800 khoản vay, và vì nợ chủ yếu chuyển xấu đi nên tỷ lệ NPL bị thấp hơn thực tế. Cách xử lý: báo cáo chỉ công bố ngày mà mọi khoản vay đã giải ngân đều có đúng một phiên bản hiệu lực; test `assert_npl_point_in_time` đối chiếu với `raw.loans` (không qua snapshot, để không tự xác nhận chính logic cần kiểm tra): mỗi ngày đủ số khoản vay, ngày cuối khớp từng chi nhánh với trạng thái hiện tại, và báo cáo không dừng ở ngày cũ hơn lần đổi nhóm nợ mới nhất.
+- **Package dbt cài sẵn trong image.** Để Cosmos tự `dbt deps` thì mỗi lần parse DAG và mỗi task đều gọi mạng. Package được cài lúc build image ra `/usr/local/airflow/dbt_packages` (ngoài `dags/`, vì `astro dev` mount đè thư mục đó). Khi không chạy deps, Cosmos chạy dbt trong thư mục tạm không có `package-lock.yml`, dbt đếm package theo `packages.yml`; vì vậy `dbt_date` (phụ thuộc của `dbt_expectations`) được khai báo tường minh.
 - **Quyền tối thiểu.** Pipeline chạy bằng user không phải superuser, vì superuser bỏ qua được RLS.
 
 ## Hạn chế và hướng phát triển

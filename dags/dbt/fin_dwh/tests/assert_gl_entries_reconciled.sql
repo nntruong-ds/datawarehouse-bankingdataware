@@ -4,7 +4,7 @@
   Lệch nghĩa là fct_gl_entries nạp thiếu (hoặc thừa) bút toán, và mọi báo cáo
   đọc từ fact đang sai dù sổ cái nguồn vẫn cân -> mức error.
 #}
-{{ config(severity='error') }}
+{{ config(store_failures=true, severity='error') }}
 
 with src as (
     select

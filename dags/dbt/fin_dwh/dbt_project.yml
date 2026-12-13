@@ -8,6 +8,9 @@ snapshot-paths: ["snapshots"]
 macro-paths: ["macros"]
 test-paths: ["tests"]
 target-path: "target"
+# Image Airflow cài sẵn package ra ngoài dags/ (xem Dockerfile), vì astro dev mount đè
+# thư mục dags/ lúc chạy. Trên máy bạn và trong CI: mặc định dbt_packages/ như thường.
+packages-install-path: "{{ env_var('DBT_PACKAGES_INSTALL_PATH', 'dbt_packages') }}"
 clean-targets: ["target", "dbt_packages"]
 
 vars:
@@ -33,4 +36,7 @@ snapshots:
 
 data_tests:
   fin_dwh:
+    # Test SQL tự viết trong tests/ bật store_failures=true: kết quả (số tổng hợp hoặc
+    # mã khoản vay/khách hàng, không có PII) lưu vào schema dbt_test__audit để điều
+    # tra sau khi circuit breaker ngắt hay test đối soát cảnh báo.
     +store_failures: false

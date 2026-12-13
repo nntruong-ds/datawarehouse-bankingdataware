@@ -11,7 +11,7 @@
   3. Không bị tụt lại: báo cáo không được dừng ở ngày cũ hơn lần đổi nhóm nợ
      mới nhất của nguồn (vd khi bảng fact sổ cái ngừng nạp).
 #}
-{{ config(severity='error') }}
+{{ config(store_failures=true, severity='error') }}
 
 with rpt as (
     select

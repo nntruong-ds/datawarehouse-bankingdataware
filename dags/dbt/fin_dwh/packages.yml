@@ -2,3 +2,8 @@ packages:
   # Bộ test dạng SQL (bản đang được duy trì; bản gốc calogica đã ngừng)
   - package: metaplane/dbt_expectations
     version: [">=0.10.0", "<1.0.0"]
+  # Phụ thuộc của dbt_expectations, khai báo tường minh: khi install_dbt_deps=False,
+  # Cosmos chạy dbt trong thư mục tạm không có package-lock.yml, dbt đếm package theo
+  # file này và báo lỗi nếu ít hơn số package đã cài (2).
+  - package: godatadriven/dbt_date
+    version: [">=0.9.0", "<1.0.0"]

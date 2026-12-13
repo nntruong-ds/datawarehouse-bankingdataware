@@ -3,6 +3,7 @@
 #   1. dbt source freshness: cấu hình độ mới của nguồn chạy được
 #   2. SQLFluff: code SQL đúng quy chuẩn
 #   3. dbt build: mọi model build được và mọi test đều đạt
+# Song song, job dag-tests build image Airflow và kiểm tra cấu trúc DAG (tests/dags).
 # Bất kỳ bước nào lỗi -> dấu X đỏ trên GitHub, biết ngay commit nào làm hỏng.
 name: CI
 
@@ -78,3 +79,18 @@ jobs:
       - name: dbt build (snapshot + models + tests)
         working-directory: dags/dbt/fin_dwh
         run: dbt build
+
+  dag-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Lấy code
+        uses: actions/checkout@v5
+
+      # Cùng Dockerfile với astro dev start: kiểm luôn venv dbt và package cài sẵn
+      - name: Build image Airflow
+        run: docker build -t fin-dwh .
+
+      # Cosmos lưu cache dbt ls vào DB metadata của Airflow -> tạo DB (SQLite) trước
+      - name: Kiểm tra cấu trúc DAG (import, circuit breaker, freshness, cảnh báo)
+        run: docker run --rm --entrypoint bash fin-dwh -c "airflow db migrate > /dev/null && pytest -q -p no:cacheprovider tests/dags"

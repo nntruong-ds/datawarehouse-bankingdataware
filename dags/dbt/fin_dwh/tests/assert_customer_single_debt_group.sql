@@ -7,7 +7,7 @@
   hiện hành trong dim_loan_history (giống raw.loans) để chặn rpt_npl_ratio_daily
   công bố số sai -> mức error.
 #}
-{{ config(severity='error') }}
+{{ config(store_failures=true, severity='error') }}
 
 select
     customer_id,
