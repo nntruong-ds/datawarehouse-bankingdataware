@@ -79,7 +79,7 @@ erDiagram
 | Chất lượng dữ liệu | 40 test: test có sẵn của dbt (gồm khóa ngoại của mọi FK trong fact), `dbt_expectations` (regex, khoảng giá trị, tập giá trị, mỗi dòng sổ cái đúng một vế Nợ hoặc Có) và test SQL tự viết (đối soát nguồn ↔ fact cho giao dịch và sổ cái, kiểm chứng point-in-time của nợ xấu), chạy ngay trong database. Test khóa và số tiền của sổ cái đặt ở staging, cùng chỗ với circuit breaker | `models/staging/_staging.yml`, `models/marts/_marts.yml`, `tests/` |
 | Circuit breaker | Kiểm tra ngay ở staging: nếu Nợ ≠ Có ở bất kỳ ngày hạch toán × chi nhánh × loại tiền nào, test fail, bảng fact sổ cái và các báo cáo phía sau bị bỏ qua, giữ nguyên số của lần chạy đúng gần nhất, nên không có số sai nào đến tay người dùng. Khi bút toán còn thiếu về, sổ cân lại và pipeline tự chạy tiếp | `tests/assert_trial_balance.sql` |
 | Bảo mật theo dòng (RLS) | Macro post-hook đọc `meta.rls_branch_column` trong YAML và tạo policy RLS của PostgreSQL: mỗi analyst chỉ thấy chi nhánh của mình. Bảng phân quyền cũng có RLS: analyst chỉ thấy dòng của chính mình | `macros/governance/apply_governance.sql` |
-| Che dữ liệu cá nhân (PII) | Cột gắn `meta: {pii: true}` được che trong các view `secure.*` (HMAC-SHA256 với khóa bí mật, che một phần hoặc ẩn hẳn); chỉ `pii_reader` thấy giá trị thật. Giá trị HMAC được pipeline băm sẵn lúc build; người đọc không có quyền gọi hàm băm | cùng macro trên, `warehouse/init/01_init.sql` |
+| Che dữ liệu cá nhân (PII) | Cột gắn `meta: {pii: true}` được che trong các view `secure.*` (HMAC-SHA256 với khóa bí mật, che một phần hoặc ẩn hẳn); chỉ `pii_reader` thấy giá trị thật. Giá trị HMAC được pipeline băm sẵn lúc build; người đọc không có quyền gọi hàm băm. Họ tên ẩn hẳn chứ không che một phần, vì 4 ký tự cuối của họ tên thường là nguyên tên gọi | cùng macro trên, `warehouse/init/01_init.sql` |
 | Điều phối | DAG Airflow chạy hằng ngày; Cosmos biến mỗi model dbt thành một task và chạy test ngay sau model đó, có retry. dbt packages cài sẵn trong image lúc build, task không gọi `dbt deps` qua mạng | `dags/fin_dwh_daily.py`, `Dockerfile` |
 | Cảnh báo | Task fail (vd circuit breaker ngắt) và test/freshness mức warn (task vẫn xanh) đều gửi tin tới webhook `ALERT_WEBHOOK_URL` (Slack, Google Chat…); chưa đặt thì ghi log. Kết quả của các test SQL tự viết lưu ở schema `dbt_test__audit` để điều tra | `include/alerts.py`, `dbt_project.yml` |
 | Độ mới của nguồn | `dbt source freshness` trên giao dịch và sổ cái, đo theo `_loaded_at` (giờ thật lúc warehouse nhận dữ liệu): cảnh báo sau 30 giờ, lỗi sau 54 giờ không có dữ liệu mới. Trong DAG, mỗi nguồn là một task đứng trước staging. Ngưỡng giờ không bắt được việc thiếu đúng một ngày, nên bước `load` còn kiểm file của ngày hiện tại đã vào chưa: thiếu thì dừng, không nạp gì | `models/staging/_sources.yml`, `include/data_generator/bankgen.py` |
@@ -90,7 +90,7 @@ erDiagram
 | | |
 | --- | --- |
 | ![Lineage](docs/images/lineage.png) Sơ đồ lineage của dbt | ![Airflow](docs/images/airflow-grid.png) Airflow: mỗi model dbt là một task |
-| ![Circuit breaker](docs/images/circuit-breaker.png) Sổ cái lệch: test fail, báo cáo bị bỏ qua | ![RLS](docs/images/rls-masking.png) Cùng một câu truy vấn, hai user: lọc theo chi nhánh và che PII |
+| ![Circuit breaker](docs/images/circuit-breaker.png) Sổ cái lệch: test fail, báo cáo bị bỏ qua | ![RLS](docs/images/rls-masking.png) Cùng một câu truy vấn, hai user: lọc theo chi nhánh và che PII (ảnh chụp khi họ tên còn che một phần; nay analyst thấy NULL) |
 
 ## Hiệu năng: incremental so với full refresh
 
@@ -165,6 +165,17 @@ Lần `next-day` kế tiếp, dòng Có bị giữ lại sẽ về như một b�
 
 Trong Airflow, trigger DAG `fin_dwh_daily` với tham số `inject_imbalance` để thấy điều tương tự trên giao diện. Muốn nhận cảnh báo, đặt `ALERT_WEBHOOK_URL` trong `.env` rồi `astro dev restart`; dòng sổ lệch nằm ở `dbt_test__audit.assert_trial_balance`.
 
+### Warehouse đã tạo từ trước
+
+`warehouse/init/01_init.sql` chỉ chạy khi volume `fin_dwh_pgdata` còn trống, nên warehouse tạo trước tháng 12/2026 không tự nhận RLS mới của bảng phân quyền. Giữ nguyên dữ liệu và thêm bằng tay:
+
+```bash
+make up
+docker compose -f docker-compose.override.yml exec dwh psql -U admin -d dwh -c "alter table governance.user_branch_access enable row level security; create policy own_rows on governance.user_branch_access for select to analyst_base using (db_user = current_user);"
+```
+
+Dữ liệu sinh bằng bộ sinh cũ có khách hàng mang hai nhóm nợ, nên lần `dbt build` đầu sẽ FAIL ở `assert_customer_single_debt_group` và bỏ qua báo cáo nợ xấu. Chạy `make next-day` một lần (hoặc `make seed` để sinh lại từ đầu) là các khoản vay về cùng nhóm.
+
 ## Cấu trúc thư mục
 
 ```
@@ -218,6 +229,24 @@ Trong Airflow, trigger DAG `fin_dwh_daily` với tham số `inject_imbalance` đ
 - Khoảng 10% tài khoản là USD nhưng chưa có bảng tỷ giá: `fct_transactions.amount` để nguyên loại tiền, cộng chung VND với USD là vô nghĩa. Báo cáo sổ cái đã tách theo loại tiền; muốn tổng hợp huy động hay LDR cần thêm tỷ giá và cột quy đổi VND.
 - `bankgen.py next-day` ghi file theo từng ngày về, không ghi nguyên khối: lỗi giữa chừng để lại file dở, lần chạy lại ghi trùng. Test `entry_id` ở staging chặn được số trùng trước khi vào fact sổ cái, nhưng bộ sinh nên ghi ra thư mục tạm rồi đổi tên.
 - Tiếp theo: dashboard BI trên `secure.*`; partition bảng raw theo ngày nạp khi dữ liệu lên hàng chục triệu dòng.
+
+## Nhật ký thay đổi
+
+**12/2026: đúng số liệu.**
+- Nhóm nợ xếp theo khách hàng (Thông tư 31/2024/TT-NHNN): khoản vay của một khách xấu đi thì mọi khoản khác chuyển theo. Bộ sinh vẫn rút đúng chuỗi số ngẫu nhiên cũ, nên dữ liệu giao dịch, sổ cái và số benchmark không đổi.
+- Test mới: SCD2 nối liền (không chồng, không hở), mỗi khách một nhóm nợ, khóa ngoại của mọi FK trong fact, và ở staging sổ cái: `entry_id` duy nhất, số tiền không âm, mỗi dòng đúng một vế. Tổng 29 → 40 test.
+- Bỏ `stg_core__loans` (không model nào dùng; snapshot đọc thẳng nguồn).
+- Họ tên ẩn hẳn trong `secure.dim_customer`; bảng phân quyền chi nhánh có RLS.
+
+**12/2026: vận hành.**
+- dbt packages cài sẵn trong image Airflow; task không còn gọi `dbt deps`.
+- Source freshness thành task trong DAG; bước `load` dừng khi thiếu file của ngày hiện tại.
+- Cảnh báo qua webhook (`ALERT_WEBHOOK_URL`) khi task fail hoặc test/freshness ở mức warn; kết quả test SQL tự viết lưu ở `dbt_test__audit`.
+- CI thêm job build image Airflow và test cấu trúc DAG.
+
+**12/2026: trình bày.**
+- Mô tả cho mọi model và cột của marts, trang tổng quan trong dbt docs (`make docs`).
+- `Makefile` (`make demo` và các lệnh tắt), giấy phép MIT, thêm các hạn chế đã biết.
 
 ## Tác giả
 
