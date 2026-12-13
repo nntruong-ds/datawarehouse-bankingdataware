@@ -9,35 +9,65 @@ version: 2
 #            partial = chỉ hiện 4 ký tự cuối
 #            redact  = trả về NULL
 #   Người có role pii_reader thấy dữ liệu gốc.
+# Mô tả cột dùng chung (branch_id, date_key, loaded_at...) nằm ở models/_docs.md.
 # ---------------------------------------------------------------------------
 
 models:
   - name: dim_date
+    description: Lịch ngày 2020–2030, mỗi dòng một ngày. Không có RLS (không chứa dữ liệu chi nhánh).
     columns:
       - name: date_key
+        description: "{{ doc('col_date_key') }}"
         data_tests: [unique, not_null]
+      - name: full_date
+        description: Ngày lịch.
+      - name: calendar_year
+        description: Năm.
+      - name: calendar_quarter
+        description: Quý (1–4).
+      - name: calendar_month
+        description: Tháng (1–12).
+      - name: day_of_month
+        description: Ngày trong tháng.
+      - name: day_of_week
+        description: Thứ trong tuần theo ISO, 1 = thứ Hai … 7 = Chủ nhật.
+      - name: is_weekend
+        description: true nếu là thứ Bảy hoặc Chủ nhật.
+      - name: month_start
+        description: Ngày đầu tháng của ngày đó, để gộp theo tháng.
 
   - name: dim_branch
+    description: Chi nhánh, mỗi dòng một chi nhánh.
     columns:
       - name: branch_key
+        description: "{{ doc('col_branch_key') }}"
         data_tests: [unique, not_null]
       - name: branch_id
+        description: "{{ doc('col_branch_id') }}"
         data_tests: [unique, not_null]
+      - name: branch_name
+        description: Tên chi nhánh.
+      - name: region
+        description: Tỉnh/thành phố của chi nhánh.
 
   - name: dim_customer
-    description: Khách hàng. Chứa PII -> người đọc chỉ thấy qua secure.dim_customer.
+    description: Khách hàng, mỗi dòng một khách hàng. Chứa PII -> người đọc chỉ thấy qua secure.dim_customer.
     config:
       meta:
         rls_branch_column: branch_id
     columns:
       - name: customer_key
+        description: "{{ doc('col_customer_key') }}"
         data_tests: [unique, not_null]
+      - name: customer_id
+        description: "{{ doc('col_customer_id') }}"
       # redact, không partial: 4 ký tự cuối của họ tên thường là nguyên tên gọi ("** Lan")
       - name: full_name
+        description: Họ và tên. PII, ẩn hẳn (NULL) với người không có role pii_reader.
         config:
           meta: {pii: true, masking: redact}
       - name: national_id
-        description: Số CCCD 12 chữ số
+        description: Số CCCD 12 chữ số. PII, thay bằng HMAC-SHA256 (vẫn join được, không dò ngược được).
         config:
           meta: {pii: true, masking: hash}
         data_tests:
@@ -45,131 +75,281 @@ models:
               arguments:
                 regex: "^[0-9]{12}$"
       - name: phone
+        description: Số điện thoại. PII, chỉ hiện 4 số cuối.
         config:
           meta: {pii: true, masking: partial}
       - name: email
+        description: Email (chữ thường). PII, thay bằng HMAC-SHA256.
         config:
           meta: {pii: true, masking: hash}
       - name: date_of_birth
+        description: Ngày sinh. PII, ẩn hẳn.
         config:
           meta: {pii: true, masking: redact}
+      - name: segment
+        description: Phân khúc khách hàng — RETAIL, PRIORITY hoặc SME.
       - name: branch_id
+        description: Chi nhánh quản lý khách hàng (home branch). Cột RLS.
         data_tests:
           - relationships:
               arguments:
                 to: ref('dim_branch')
                 field: branch_id
+      - name: created_at
+        description: Ngày mở hồ sơ khách hàng.
 
   - name: dim_account
+    description: Tài khoản tiền gửi, mỗi dòng một tài khoản. Một khách hàng có thể có nhiều tài khoản.
     config:
       meta:
         rls_branch_column: branch_id
     columns:
       - name: account_key
+        description: Khóa thay thế của tài khoản, md5 của account_id.
         data_tests: [unique, not_null]
+      - name: account_id
+        description: Mã tài khoản ở core banking (vd A0000123).
       - name: customer_key
+        description: "{{ doc('col_customer_key') }}"
         data_tests:
           - relationships:
               arguments:
                 to: ref('dim_customer')
                 field: customer_key
+      - name: customer_id
+        description: "{{ doc('col_customer_id') }}"
+      - name: branch_id
+        description: "{{ doc('col_branch_id') }}"
+      - name: product_type
+        description: Loại sản phẩm — CASA (thanh toán) hoặc SAVING (tiết kiệm).
       - name: currency
+        description: "{{ doc('col_currency') }}"
         data_tests:
           - accepted_values:
               arguments:
                 values: ["VND", "USD"]
+      - name: opened_date
+        description: Ngày mở tài khoản.
+      - name: status
+        description: Trạng thái tài khoản (dữ liệu giả lập luôn là ACTIVE).
 
   - name: dim_loan_history
-    description: Lịch sử nhóm nợ (SCD2) từ snapshot snap_loans.
+    description: >
+      Lịch sử nhóm nợ của khoản vay (SCD Type 2, từ snapshot snap_loans): mỗi dòng
+      một phiên bản, có hiệu lực trong [valid_from, valid_to). Muốn biết ngày X khoản
+      vay thuộc nhóm nào: X >= valid_from and X < valid_to.
     config:
       meta:
         rls_branch_column: branch_id
     # Các phiên bản không chồng lấn, không hở: tests/assert_loan_history_contiguous.sql
+    # Mọi khoản vay của một khách cùng nhóm nợ: tests/assert_customer_single_debt_group.sql
     columns:
       - name: loan_version_key
+        description: Khóa của phiên bản, md5 của (loan_id, valid_from).
         data_tests: [unique, not_null]
+      - name: loan_id
+        description: Mã khoản vay (vd L000123).
+      - name: customer_id
+        description: "{{ doc('col_customer_id') }}"
+      - name: branch_id
+        description: "{{ doc('col_branch_id') }}"
+      - name: principal
+        description: Số tiền giải ngân gốc. Không giảm theo lịch trả nợ (xem Hạn chế trong README).
+      - name: currency
+        description: "{{ doc('col_currency') }}"
+      - name: disbursed_date
+        description: Ngày giải ngân.
       - name: debt_group
+        description: >
+          Nhóm nợ 1–5 do core banking phân loại; xếp theo khách hàng (mọi khoản vay
+          của một khách cùng nhóm cao nhất, Thông tư 31/2024/TT-NHNN).
         data_tests:
           - dbt_expectations.expect_column_values_to_be_in_set:
               arguments:
                 value_set: [1, 2, 3, 4, 5]
                 quote_values: false   # cột số nguyên: không bọc giá trị trong dấu nháy
+      - name: is_npl
+        description: true nếu là nợ xấu (nhóm 3–5).
+      - name: classified_date
+        description: Ngày core banking xếp khoản vay vào nhóm nợ hiện tại.
+      - name: valid_from
+        description: Phiên bản bắt đầu có hiệu lực (dbt_valid_from của snapshot).
+      - name: valid_to
+        description: Phiên bản hết hiệu lực; phiên bản hiện hành có 9999-12-31.
+      - name: is_current
+        description: true nếu là phiên bản hiện hành.
 
   - name: fct_transactions
-    description: Fact giao dịch, incremental merge theo mốc nạp của warehouse (_loaded_at).
+    description: >
+      Fact giao dịch, mỗi dòng một giao dịch với trạng thái mới nhất. Incremental
+      merge theo txn_id, lấy những giao dịch có sự kiện mới mà warehouse nhận kể từ
+      lần chạy trước (loaded_at), nên giao dịch về trễ và đổi trạng thái đều được cập nhật.
     config:
       meta:
         rls_branch_column: branch_id
     columns:
       - name: txn_id
+        description: Mã giao dịch (UUID). Một giao dịch NAPAS có nhiều sự kiện trong raw; ở đây chỉ còn sự kiện mới nhất.
         data_tests: [unique, not_null]
-      - name: amount
+      - name: date_key
+        description: "{{ doc('col_date_key') }}"
         data_tests:
-          - dbt_expectations.expect_column_values_to_be_between:
+          # dim_date chỉ phủ 2020-2030: ngày ngoài khoảng đó cũng bị bắt ở đây
+          - relationships:
               arguments:
-                min_value: 0
-                strictly: true
-      - name: status
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ["PENDING", "SETTLED", "REVERSED"]
+                to: ref('dim_date')
+                field: date_key
+      - name: txn_date
+        description: Ngày phát sinh giao dịch (có thể sớm hơn ngày warehouse nhận tới 5 ngày).
+      - name: txn_ts
+        description: Thời điểm phát sinh giao dịch.
       - name: account_key
+        description: Khóa thay thế của tài khoản; join tới dim_account.account_key.
         data_tests:
           - relationships:
               arguments:
                 to: ref('dim_account')
                 field: account_key
-      # customer_key lấy qua left join tài khoản: không khớp thì thành md5('∅'), mồ côi
       - name: customer_key
+        description: "{{ doc('col_customer_key') }}"
         data_tests:
+          # lấy qua left join tài khoản: không khớp thì thành md5('∅'), mồ côi
           - relationships:
               arguments:
                 to: ref('dim_customer')
                 field: customer_key
       - name: branch_key
+        description: "{{ doc('col_branch_key') }}"
         data_tests:
           - relationships:
               arguments:
                 to: ref('dim_branch')
                 field: branch_key
-      # dim_date chỉ phủ 2020-2030: ngày ngoài khoảng đó cũng bị bắt ở đây
-      - name: date_key
+      - name: account_id
+        description: Mã tài khoản ở core banking.
+      - name: customer_id
+        description: "{{ doc('col_customer_id') }}"
+      - name: branch_id
+        description: "{{ doc('col_branch_id') }}"
+      - name: channel
+        description: Kênh — INTERNAL (chuyển nội bộ), NAPAS (liên ngân hàng, có thể về trễ) hoặc ATM.
+      - name: direction
+        description: Chiều tiền so với tài khoản — IN (vào) hoặc OUT (ra).
+      - name: counterparty_bank
+        description: Ngân hàng đối tác, chỉ có với giao dịch NAPAS.
+      - name: currency
+        description: "{{ doc('col_currency') }}"
+      - name: amount
+        description: Số tiền, luôn dương.
         data_tests:
-          - relationships:
+          - dbt_expectations.expect_column_values_to_be_between:
               arguments:
-                to: ref('dim_date')
-                field: date_key
+                min_value: 0
+                strictly: true
+      - name: amount_signed
+        description: Số tiền có dấu theo chiều — dương khi IN, âm khi OUT.
+      - name: status
+        description: Trạng thái mới nhất — PENDING (NAPAS chờ quyết toán), SETTLED hoặc REVERSED (bị trả về, có bút toán đảo).
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["PENDING", "SETTLED", "REVERSED"]
+      - name: ingested_at
+        description: "{{ doc('col_ingested_at') }}"
+      - name: loaded_at
+        description: "{{ doc('col_loaded_at') }}"
+      - name: dbt_updated_at
+        description: Thời điểm dbt ghi hoặc cập nhật dòng này lần cuối.
 
   - name: fct_gl_entries
+    description: >
+      Fact sổ cái, mỗi dòng một vế Nợ hoặc Có của một bút toán. Incremental merge theo
+      entry_id. Chỉ được build khi sổ cái ở staging cân (circuit breaker assert_trial_balance).
     # Số tiền không âm và mỗi dòng đúng một vế: test ở stg_core__gl_entries (chặn trước fact)
     config:
       meta:
         rls_branch_column: branch_id
     columns:
       - name: entry_id
+        description: Mã dòng sổ cái, duy nhất.
         data_tests: [unique, not_null]
-      - name: branch_key
-        data_tests:
-          - relationships:
-              arguments:
-                to: ref('dim_branch')
-                field: branch_key
+      - name: journal_id
+        description: Mã bút toán; các dòng cùng journal_id cân Nợ = Có.
+      - name: posting_date
+        description: Ngày hạch toán. Bút toán bổ sung về muộn giữ ngày hạch toán cũ (xem Hạn chế trong README).
       - name: date_key
+        description: "{{ doc('col_date_key') }} Theo posting_date."
         data_tests:
           - relationships:
               arguments:
                 to: ref('dim_date')
                 field: date_key
+      - name: branch_key
+        description: "{{ doc('col_branch_key') }}"
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_branch')
+                field: branch_key
+      - name: branch_id
+        description: "{{ doc('col_branch_id') }}"
+      - name: gl_account
+        description: Tài khoản sổ cái (mã minh họa) — 1011 tiền mặt, 4211 tiền gửi khách hàng, 5012 thanh toán bù trừ, 7110 thu phí.
+      - name: currency
+        description: "{{ doc('col_currency') }}"
+      - name: debit_amount
+        description: Phát sinh Nợ; 0 nếu dòng là vế Có.
+      - name: credit_amount
+        description: Phát sinh Có; 0 nếu dòng là vế Nợ.
+      - name: source_txn_id
+        description: Giao dịch sinh ra bút toán; join tới fct_transactions.txn_id.
+      - name: ingested_at
+        description: "{{ doc('col_ingested_at') }}"
+      - name: loaded_at
+        description: "{{ doc('col_loaded_at') }}"
 
   - name: rpt_trial_balance_daily
-    description: Bảng cân đối số phát sinh theo ngày hạch toán × chi nhánh × loại tiền.
+    description: >
+      Bảng cân đối số phát sinh, mỗi dòng một ngày hạch toán × chi nhánh × loại tiền.
+      difference luôn bằng 0 vì sổ lệch đã bị chặn ở staging.
     config:
       meta:
         rls_branch_column: branch_id
+    columns:
+      - name: posting_date
+        description: Ngày hạch toán.
+      - name: branch_id
+        description: "{{ doc('col_branch_id') }}"
+      - name: currency
+        description: "{{ doc('col_currency') }}"
+      - name: journal_count
+        description: Số bút toán trong ngày.
+      - name: total_debit
+        description: Tổng phát sinh Nợ.
+      - name: total_credit
+        description: Tổng phát sinh Có.
+      - name: difference
+        description: total_debit - total_credit.
 
   - name: rpt_npl_ratio_daily
-    description: Tỷ lệ nợ xấu theo ngày × chi nhánh, tính as-of từ dim_loan_history.
+    description: >
+      Tỷ lệ nợ xấu, mỗi dòng một ngày × chi nhánh, tính as-of từ dim_loan_history.
+      Chỉ công bố ngày đủ lịch sử (mọi khoản vay đã giải ngân đều có đúng một phiên bản
+      hiệu lực). Gộp nhiều chi nhánh thì cộng npl_principal và total_principal rồi chia,
+      không lấy trung bình npl_ratio_pct.
     config:
       meta:
         rls_branch_column: branch_id
+    columns:
+      - name: as_of_date
+        description: Ngày tính (trạng thái cuối ngày).
+      - name: branch_id
+        description: "{{ doc('col_branch_id') }}"
+      - name: loan_count
+        description: Số khoản vay đã giải ngân tới ngày đó.
+      - name: total_principal
+        description: Tổng số tiền giải ngân gốc (VND).
+      - name: npl_principal
+        description: Tổng số tiền giải ngân gốc của các khoản nợ xấu (nhóm 3–5).
+      - name: npl_ratio_pct
+        description: 100 × npl_principal / total_principal, làm tròn 2 chữ số.

@@ -5,7 +5,18 @@ models:
   # assert_trial_balance): lỗi ở đây làm fact sổ cái và báo cáo phía sau bị SKIP,
   # nên dòng trùng hay số âm không kịp vào fact và view secure.*.
   # (stg_core__transactions không cần test unique: view đã lọc rn = 1 theo txn_id.)
+  - name: stg_core__branches
+    description: Chi nhánh từ core banking.
+  - name: stg_core__customers
+    description: Khách hàng; chuẩn hóa họ tên (trim), email (chữ thường), đổi home_branch_id thành branch_id.
+  - name: stg_core__accounts
+    description: Tài khoản tiền gửi; loại tiền viết hoa.
+  - name: stg_core__transactions
+    description: >
+      Trạng thái mới nhất của mỗi giao dịch: raw.transactions là nhật ký sự kiện
+      (PENDING rồi SETTLED/REVERSED cùng txn_id), view lấy sự kiện có event_seq lớn nhất.
   - name: stg_core__gl_entries
+    description: Bút toán sổ cái; số tiền rỗng thành 0. Circuit breaker assert_trial_balance đọc view này.
     data_tests:
       # Mỗi dòng sổ cái là đúng một vế: Nợ hoặc Có, không phải cả hai hay không vế nào
       - dbt_expectations.expression_is_true:

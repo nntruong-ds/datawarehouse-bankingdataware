@@ -83,7 +83,7 @@ erDiagram
 | Điều phối | DAG Airflow chạy hằng ngày; Cosmos biến mỗi model dbt thành một task và chạy test ngay sau model đó, có retry. dbt packages cài sẵn trong image lúc build, task không gọi `dbt deps` qua mạng | `dags/fin_dwh_daily.py`, `Dockerfile` |
 | Cảnh báo | Task fail (vd circuit breaker ngắt) và test/freshness mức warn (task vẫn xanh) đều gửi tin tới webhook `ALERT_WEBHOOK_URL` (Slack, Google Chat…); chưa đặt thì ghi log. Kết quả của các test SQL tự viết lưu ở schema `dbt_test__audit` để điều tra | `include/alerts.py`, `dbt_project.yml` |
 | Độ mới của nguồn | `dbt source freshness` trên giao dịch và sổ cái, đo theo `_loaded_at` (giờ thật lúc warehouse nhận dữ liệu): cảnh báo sau 30 giờ, lỗi sau 54 giờ không có dữ liệu mới. Trong DAG, mỗi nguồn là một task đứng trước staging. Ngưỡng giờ không bắt được việc thiếu đúng một ngày, nên bước `load` còn kiểm file của ngày hiện tại đã vào chưa: thiếu thì dừng, không nạp gì | `models/staging/_sources.yml`, `include/data_generator/bankgen.py` |
-| CI | Mỗi lần push / mở PR: dựng Postgres mới, sinh dữ liệu giả lập, kiểm tra source freshness, lint bằng SQLFluff, chạy toàn bộ `dbt build`. Song song: build image Airflow và test cấu trúc DAG (import được, circuit breaker đứng trước fact sổ cái, freshness trước staging, cảnh báo đã gắn) | `.github/workflows/ci.yml`, `tests/dags/` |
+| CI | Mỗi lần push / mở PR: dựng Postgres mới, sinh dữ liệu giả lập, kiểm tra source freshness, lint bằng SQLFluff, chạy toàn bộ `dbt build`, kiểm tra dbt docs sinh được. Song song: build image Airflow và test cấu trúc DAG (import được, circuit breaker đứng trước fact sổ cái, freshness trước staging, cảnh báo đã gắn) | `.github/workflows/ci.yml`, `tests/dags/` |
 
 ## Ảnh chụp màn hình
 
@@ -109,6 +109,14 @@ Tự đo lại: `python include/data_generator/bankgen.py init --days 60 --scale
 ## Chạy nhanh
 
 Yêu cầu: Ubuntu (hoặc WSL2), Docker, Python 3.10+, còn trống khoảng 4 GB RAM cho Airflow.
+
+```bash
+make demo        # warehouse + 30 ngày dữ liệu giả lập + dbt build (lần đầu mất thêm vài phút cài dbt, tải image)
+make docs        # tài liệu dbt: lineage, mô tả từng cột, tại http://localhost:8081
+make             # xem mọi lệnh: next-day, imbalance, lint, test-dag, airflow...
+```
+
+`make demo` xóa dữ liệu demo cũ trong warehouse rồi làm lại từ đầu. Các bước tương đương, nếu muốn chạy tay:
 
 ```bash
 # 0. Biến môi trường (file .env thật không nằm trong repo)
@@ -144,7 +152,7 @@ PGPASSWORD=analyst_pw psql -h localhost -p 5433 -U analyst_hn -d dwh \
   -c "select branch_id, count(*) from secure.fct_transactions group by 1;"   # chỉ thấy HN01, HN02
 ```
 
-Giả lập ngày làm việc tiếp theo, hoặc cố tình làm lệch sổ cái để xem circuit breaker hoạt động:
+Giả lập ngày làm việc tiếp theo, hoặc cố tình làm lệch sổ cái để xem circuit breaker hoạt động (`make next-day`, `make imbalance` làm đúng các bước dưới):
 
 ```bash
 python include/data_generator/bankgen.py next-day                      # sinh thêm 1 ngày dữ liệu
@@ -176,6 +184,8 @@ Trong Airflow, trigger DAG `fin_dwh_daily` với tham số `inject_imbalance` đ
 ├── .github/workflows/ci.yml        # CI
 ├── Dockerfile                      # Astro Runtime + dbt trong virtualenv riêng
 ├── docker-compose.override.yml     # warehouse Postgres
+├── Makefile                        # lệnh tắt: make demo, next-day, imbalance, docs, lint, test-dag...
+├── LICENSE                         # MIT
 └── .env.example                    # mẫu biến môi trường (cp thành .env)
 ```
 
@@ -203,10 +213,14 @@ Trong Airflow, trigger DAG `fin_dwh_daily` với tham số `inject_imbalance` đ
 - PostgreSQL không có dynamic masking sẵn, nên việc che dữ liệu làm bằng view. Trên Snowflake hoặc BigQuery, cùng macro này sẽ sinh ra masking policy và row access policy.
 - Snapshot chỉ ghi lịch sử từ lần chạy đầu tiên; trạng thái khoản vay trước đó không được dựng lại, nên báo cáo nợ xấu chỉ bắt đầu từ ngày đó.
 - Chưa làm Slim CI (`state:modified+ --defer`): CI dựng warehouse trống mỗi lần nên không có môi trường production để `--defer` tới, và build toàn bộ chỉ mất khoảng 1 phút. Slim CI chỉ đáng làm khi có warehouse production chạy thật.
+- Tỷ lệ nợ xấu tính trên số tiền giải ngân gốc, không phải dư nợ: bộ sinh chưa có lịch trả nợ nên gốc không giảm. Làm đúng cần một fact chụp dư nợ theo ngày (dư nợ, số ngày quá hạn, nhóm nợ), từ đó tính thêm roll rate và vintage.
+- Bút toán bổ sung về muộn giữ ngày hạch toán cũ (để ngày bị lệch cân lại), nên số của một ngày đã báo cáo có thể đổi sau đó. Ngân hàng thật khóa sổ cuối kỳ và ghi bút toán hồi tố vào ngày hiện tại kèm ngày giá trị; dự án chưa mô phỏng đóng sổ.
+- Khoảng 10% tài khoản là USD nhưng chưa có bảng tỷ giá: `fct_transactions.amount` để nguyên loại tiền, cộng chung VND với USD là vô nghĩa. Báo cáo sổ cái đã tách theo loại tiền; muốn tổng hợp huy động hay LDR cần thêm tỷ giá và cột quy đổi VND.
+- `bankgen.py next-day` ghi file theo từng ngày về, không ghi nguyên khối: lỗi giữa chừng để lại file dở, lần chạy lại ghi trùng. Test `entry_id` ở staging chặn được số trùng trước khi vào fact sổ cái, nhưng bộ sinh nên ghi ra thư mục tạm rồi đổi tên.
 - Tiếp theo: dashboard BI trên `secure.*`; partition bảng raw theo ngày nạp khi dữ liệu lên hàng chục triệu dòng.
 
 ## Tác giả
 
 **NGUYEN NGOC TRUONG** · nntruong291s@gmail.com
 
-Toàn bộ dữ liệu trong repo này là giả lập; không dùng dữ liệu khách hàng thật.
+Toàn bộ dữ liệu trong repo này là giả lập; không dùng dữ liệu khách hàng thật. Mã nguồn phát hành theo giấy phép [MIT](LICENSE).

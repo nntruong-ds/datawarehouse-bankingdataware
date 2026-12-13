@@ -80,6 +80,11 @@ jobs:
         working-directory: dags/dbt/fin_dwh
         run: dbt build
 
+      # Kiểm tra trang tài liệu (lineage, mô tả cột) sinh được từ warehouse vừa build
+      - name: dbt docs generate
+        working-directory: dags/dbt/fin_dwh
+        run: dbt docs generate --static
+
   dag-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
